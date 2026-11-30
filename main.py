@@ -1,75 +1,146 @@
+import sqlite3
 import tkinter as tk
-from math import isfinite
+from datetime import date
+from pathlib import Path
 from tkinter import messagebox, ttk
+
+from mz_fogyasztas import MZFogyasztasNaplo
+
+
+def mz_szam(mezo, nev):
+    try:
+        return float(mezo.get().strip().replace(",", "."))
+    except ValueError:
+        raise ValueError(f"A(z) „{nev}” mezőbe írj be egy számot.") from None
+
+
+def mz_formaz(ertek):
+    if ertek is None:
+        return "–"
+    return f"{ertek:.2f}".replace(".", ",")
 
 
 class MZFogyasztasApp:
-    def __init__(self, root):
+    def __init__(self, root, naplo):
         self.root = root
-        root.title("Napi autófogyasztás-napló")
-        root.geometry("880x530")
+        self.naplo = naplo
+        self.root.title("Napi autófogyasztás-napló")
+        self.root.geometry("880x530")
+        self.root.minsize(720, 440)
 
         tartalom = ttk.Frame(root, padding=16)
         tartalom.pack(fill="both", expand=True)
 
-        urlap = ttk.LabelFrame(tartalom, text="Út adatai", padding=12)
-        urlap.pack(fill="x")
-        urlap.columnconfigure(1, weight=1)
+        urlap = ttk.LabelFrame(tartalom, text="Út rögzítése", padding=12)
+        urlap.pack(fill="x", pady=(0, 12))
 
+        mezok = (
+            ("Dátum (ÉÉÉÉ-HH-NN)", date.today().isoformat()),
+            ("Megtett út (km)", ""),
+            ("Induló hatótáv (km)", ""),
+            ("Érkezési hatótáv (km)", ""),
+            ("Fedélzeti átlag (l/100 km)", ""),
+        )
         self.mezok = []
-        for sor, cimke in enumerate((
-            "Megtett út (km)",
-            "Induló hatótáv (km)",
-            "Érkezési hatótáv (km)",
-        )):
-            ttk.Label(urlap, text=cimke).grid(
-                row=sor, column=0, sticky="w", padx=(0, 12), pady=4
-            )
-            mezo = ttk.Entry(urlap)
-            mezo.grid(row=sor, column=1, sticky="ew", pady=4)
+        for oszlop, (cim, alapertelmezes) in enumerate(mezok):
+            urlap.columnconfigure(oszlop, weight=1)
+            ttk.Label(urlap, text=cim).grid(row=0, column=oszlop, sticky="w", padx=4)
+            mezo = ttk.Entry(urlap, width=15)
+            mezo.insert(0, alapertelmezes)
+            mezo.grid(row=1, column=oszlop, sticky="ew", padx=4, pady=(4, 8))
             self.mezok.append(mezo)
 
-        gombok = ttk.Frame(tartalom)
-        gombok.pack(anchor="w", pady=12)
-
-        ttk.Button(gombok, text="Számítás", command=self.szamitas).pack(side="left")
-        ttk.Button(gombok, text="Kilépés", command=root.destroy).pack(
-            side="left", padx=(8, 0)
+        ttk.Label(urlap, text="A fedélzeti átlag megadása opcionális.").grid(
+            row=2, column=0, columnspan=4, sticky="w", padx=4
+        )
+        ttk.Button(urlap, text="Út mentése", command=self.mentes).grid(
+            row=2, column=4, sticky="e", padx=4
         )
 
-        self.eredmeny = tk.StringVar()
-        ttk.Label(tartalom, textvariable=self.eredmeny).pack(anchor="w")
-        self.mezok[0].focus_set()
+        lapok = ttk.Notebook(tartalom)
+        lapok.pack(fill="both", expand=True)
+        utak_lap = ttk.Frame(lapok, padding=8)
+        lapok.add(utak_lap, text="Rögzített utak")
 
-    def szamitas(self):
-        self.eredmeny.set("")
+        self.utak_tabla = self.tabla(utak_lap, (
+            "Dátum", "Út (km)", "Kezdő hatótáv (km)", "Záró hatótáv (km)",
+            "Változás (km)", "Átlag (l/100 km)", "Becsült liter",
+        ))
 
+        self.allapot = tk.StringVar()
+        ttk.Label(tartalom, textvariable=self.allapot).pack(anchor="w", pady=(8, 0))
+        self.frissit()
+        self.mezok[1].focus_set()
+
+    def tabla(self, szulo, fejlecek):
+        keret = ttk.Frame(szulo)
+        keret.pack(fill="both", expand=True)
+        oszlopok = tuple(range(len(fejlecek)))
+        tabla = ttk.Treeview(keret, columns=oszlopok, show="headings")
+        fuggoleges = ttk.Scrollbar(keret, orient="vertical", command=tabla.yview)
+        vizszintes = ttk.Scrollbar(keret, orient="horizontal", command=tabla.xview)
+        tabla.configure(yscrollcommand=fuggoleges.set, xscrollcommand=vizszintes.set)
+        keret.rowconfigure(0, weight=1)
+        keret.columnconfigure(0, weight=1)
+        tabla.grid(row=0, column=0, sticky="nsew")
+        fuggoleges.grid(row=0, column=1, sticky="ns")
+        vizszintes.grid(row=1, column=0, sticky="ew")
+        for oszlop, fejlec in zip(oszlopok, fejlecek):
+            tabla.heading(oszlop, text=fejlec)
+            szelesseg = max(90, len(fejlec) * 7 + 12)
+            tabla.column(oszlop, anchor="center", width=szelesseg, minwidth=szelesseg)
+        return tabla
+
+    def mentes(self):
+        datum_mezo, km_mezo, indulo_mezo, erkezesi_mezo, atlag_mezo = self.mezok
         try:
-            km, indulo, erkezesi = [
-                float(mezo.get().strip().replace(",", ".")) for mezo in self.mezok
-            ]
-
-            if not all(isfinite(ertek) for ertek in (km, indulo, erkezesi)):
-                raise ValueError
-            if km <= 0 or indulo < 0 or erkezesi < 0:
-                raise ValueError
+            datum = date.fromisoformat(datum_mezo.get().strip())
         except ValueError:
-            messagebox.showwarning(
-                "Érvénytelen adat",
-                "A megtett út legyen pozitív szám. A két hatótávhoz nullát vagy pozitív számot adj meg.",
-                parent=self.root,
-            )
+            messagebox.showwarning("Érvénytelen dátum", "A dátum formátuma például 2026-11-30.", parent=self.root)
             return
 
-        hatotavvaltozas = erkezesi - indulo
-        ut_szoveg = f"{km:.2f}".replace(".", ",")
-        valtozas_szoveg = f"{hatotavvaltozas:.2f}".replace(".", ",")
-        self.eredmeny.set(
-            f"Megtett út: {ut_szoveg} km | Hatótávváltozás: {valtozas_szoveg} km"
-        )
+        try:
+            km = mz_szam(km_mezo, "Megtett út")
+            indulo = mz_szam(indulo_mezo, "Induló hatótáv")
+            erkezesi = mz_szam(erkezesi_mezo, "Érkezési hatótáv")
+            atlag = mz_szam(atlag_mezo, "Fedélzeti átlag") if atlag_mezo.get().strip() else None
+            self.naplo.rogzit(datum, km, indulo, erkezesi, atlag)
+        except ValueError as hiba:
+            messagebox.showwarning("Ellenőrizd a megadott adatokat", str(hiba), parent=self.root)
+            return
+        except sqlite3.Error as hiba:
+            messagebox.showerror("Mentési hiba", str(hiba), parent=self.root)
+            return
+
+        for mezo in self.mezok[1:]:
+            mezo.delete(0, tk.END)
+        self.mezok[1].focus_set()
+        self.allapot.set(f"Az út mentve. Hatótávváltozás {mz_formaz(erkezesi - indulo)} km.")
+        try:
+            self.frissit()
+        except sqlite3.Error as hiba:
+            messagebox.showerror("A mentés sikerült, a lista frissítése sikertelen", str(hiba), parent=self.root)
+
+    def frissit(self):
+        utak = self.naplo.utak()
+        self.utak_tabla.delete(*self.utak_tabla.get_children())
+
+        for nap, km, indulo, erkezesi, atlag in utak:
+            liter = km * (atlag / 100) if atlag is not None else None
+            self.utak_tabla.insert("", "end", values=(
+                nap, mz_formaz(km), mz_formaz(indulo), mz_formaz(erkezesi),
+                mz_formaz(erkezesi - indulo), mz_formaz(atlag), mz_formaz(liter),
+            ))
 
 
 if __name__ == "__main__":
     root = tk.Tk()
-    app = MZFogyasztasApp(root)
-    root.mainloop()
+    try:
+        naplo = MZFogyasztasNaplo(Path(__file__).with_name("fogyasztas.sqlite3"))
+        app = MZFogyasztasApp(root, naplo)
+    except sqlite3.Error as hiba:
+        root.withdraw()
+        messagebox.showerror("Adatbázishiba", str(hiba), parent=root)
+        root.destroy()
+    else:
+        root.mainloop()
