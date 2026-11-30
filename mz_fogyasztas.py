@@ -5,6 +5,26 @@ from itertools import groupby
 from math import isfinite
 
 
+def mz_napi_atlag(utak):
+    km = 0.0
+    liter = 0.0
+    for _, tavolsag, _, _, atlag in utak:
+        if atlag is not None:
+            km += tavolsag
+            liter += tavolsag * (atlag / 100)
+    return km, liter, (liter / km * 100 if km else None)
+
+
+def mz_statisztika(napi_atlagok):
+    if not napi_atlagok:
+        return None
+    return (
+        statistics.mean(napi_atlagok),
+        statistics.median(napi_atlagok),
+        statistics.pstdev(napi_atlagok),
+    )
+
+
 class MZFogyasztasNaplo:
     def __init__(self, adatbazis):
         self.adatbazis = adatbazis
@@ -39,3 +59,12 @@ class MZFogyasztasNaplo:
             return kapcsolat.execute(
                 "SELECT nap, km, indulo, erkezesi, atlag FROM utak ORDER BY nap DESC, id DESC"
             ).fetchall()
+
+    def napi_osszesites(self, utak):
+        eredmeny = []
+        for nap, aznapi_utak in groupby(utak, key=lambda ut: ut[0]):
+            aznapi_utak = list(aznapi_utak)
+            osszes_km = sum(ut[1] for ut in aznapi_utak)
+            ismert_km, liter, atlag = mz_napi_atlag(aznapi_utak)
+            eredmeny.append((nap, osszes_km, ismert_km, liter, atlag))
+        return eredmeny

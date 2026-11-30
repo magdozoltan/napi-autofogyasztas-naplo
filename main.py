@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 from tkinter import messagebox, ttk
 
-from mz_fogyasztas import MZFogyasztasNaplo
+from mz_fogyasztas import MZFogyasztasNaplo, mz_statisztika
 
 
 def mz_szam(mezo, nev):
@@ -60,11 +60,25 @@ class MZFogyasztasApp:
         lapok = ttk.Notebook(tartalom)
         lapok.pack(fill="both", expand=True)
         utak_lap = ttk.Frame(lapok, padding=8)
+        napok_lap = ttk.Frame(lapok, padding=8)
         lapok.add(utak_lap, text="Rögzített utak")
+        lapok.add(napok_lap, text="Napi összesítés")
 
         self.utak_tabla = self.tabla(utak_lap, (
             "Dátum", "Út (km)", "Kezdő hatótáv (km)", "Záró hatótáv (km)",
             "Változás (km)", "Átlag (l/100 km)", "Becsült liter",
+        ))
+
+        ttk.Label(
+            napok_lap,
+            text="A becsült liter és a napi átlag a fedélzeti átlaggal rögzített utakból készül.",
+        ).pack(anchor="w", pady=(0, 8))
+        self.statisztika = tk.StringVar()
+        ttk.Label(napok_lap, textvariable=self.statisztika).pack(
+            side="bottom", anchor="w", pady=(8, 0)
+        )
+        self.napok_tabla = self.tabla(napok_lap, (
+            "Dátum", "Összes út (km)", "Átlagba számított km", "Becsült liter", "Napi átlag (l/100 km)",
         ))
 
         self.allapot = tk.StringVar()
@@ -123,7 +137,9 @@ class MZFogyasztasApp:
 
     def frissit(self):
         utak = self.naplo.utak()
+        napok = self.naplo.napi_osszesites(utak)
         self.utak_tabla.delete(*self.utak_tabla.get_children())
+        self.napok_tabla.delete(*self.napok_tabla.get_children())
 
         for nap, km, indulo, erkezesi, atlag in utak:
             liter = km * (atlag / 100) if atlag is not None else None
@@ -131,6 +147,22 @@ class MZFogyasztasApp:
                 nap, mz_formaz(km), mz_formaz(indulo), mz_formaz(erkezesi),
                 mz_formaz(erkezesi - indulo), mz_formaz(atlag), mz_formaz(liter),
             ))
+
+        for nap, km, ismert_km, liter, atlag in napok:
+            self.napok_tabla.insert("", "end", values=(
+                nap, mz_formaz(km), mz_formaz(ismert_km),
+                mz_formaz(liter if atlag is not None else None), mz_formaz(atlag),
+            ))
+
+        mutatok = mz_statisztika([nap[4] for nap in napok if nap[4] is not None])
+        if mutatok is None:
+            self.statisztika.set("A statisztikához legalább egy úthoz adj meg fedélzeti átlagot.")
+            return
+        atlag, median, szoras = mutatok
+        self.statisztika.set(
+            f"Napi átlagok (l/100 km)    Átlag {mz_formaz(atlag)}"
+            f"    Medián {mz_formaz(median)}    Szórás {mz_formaz(szoras)}"
+        )
 
 
 if __name__ == "__main__":
